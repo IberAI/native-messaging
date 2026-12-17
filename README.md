@@ -41,7 +41,7 @@ Important limits:
 MDN and Microsoft Edge document up to 4 GB from a browser to a native host,
 while Chrome documents 64 MiB.
 The crate always caps incoming frames at 64 MiB; a caller can choose a smaller
-limit with the synchronous decoding functions.
+limit with the synchronous decoding functions or `event_loop_with_max_size`.
 
 ---
 
@@ -142,6 +142,14 @@ Do not use `println!()` in a native messaging host. It writes to `stdout` and co
 ```rust
 eprintln!("host started"); // safe
 ```
+
+If your host accepts smaller requests, use `event_loop_with_max_size(max_size, handler)`
+with a byte limit. It otherwise works like `event_loop` and never raises the
+64 MiB hard cap. To forward a response that is already JSON, call
+`send.send_json_text(&response).await?`. This checks that the text contains one
+valid JSON value and sends its original bytes; `send.send(&response)` instead
+serializes the Rust string as a JSON string. Both sender methods enforce the
+1 MiB outgoing limit.
 
 ---
 

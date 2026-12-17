@@ -31,7 +31,8 @@
 //!
 //! - `runtime.connectNative()` opens a port for multiple messages. Use the
 //!   `event_loop` helper (with the `tokio` feature) to serve that port until
-//!   the browser closes the connection.
+//!   the browser closes the connection. Use `event_loop_with_max_size` to
+//!   choose a smaller incoming payload limit.
 //! - `runtime.sendNativeMessage()` starts a host for one request. The browser
 //!   uses only the first host response, so the one-shot `get_message` and
 //!   `send_message` helpers fit this pattern.
@@ -49,7 +50,7 @@
 //!     ([`host::MAX_FROM_BROWSER`]), matching Chrome's documented limit. MDN
 //!     and Microsoft Edge document up to 4 GB, but this crate intentionally keeps
 //!     the smaller cap across browsers. Pass a smaller `max_size` to the sync
-//!     reader if your application needs a tighter limit.
+//!     reader or `event_loop_with_max_size` if your application needs a tighter limit.
 //! - **Never log to stdout:** stdout is reserved for framed protocol messages. Use stderr or a file.
 //! - **Manifest mismatch is the #1 failure:** “host not found” / “failed to start” is almost always
 //!   a manifest path/name/allowlist issue.
@@ -429,7 +430,7 @@ pub mod install;
 pub use host::encode_message;
 #[cfg(feature = "tokio")]
 #[doc(inline)]
-pub use host::{event_loop, get_message, send_message};
+pub use host::{event_loop, event_loop_with_max_size, get_message, send_message};
 
 // -------- Install re-exports --------
 
