@@ -13,9 +13,60 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  preflight:
+    name: preflight • ${{ matrix.os }} • ${{ matrix.features.name }}
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        features:
+          - name: default
+            args: ""
+          - name: all-features
+            args: "--all-features"
+          - name: no-default-features
+            args: "--no-default-features"
+          - name: install-only
+            args: "--no-default-features --features install"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.os }}-${{ matrix.features.name }}
+
+      - name: Tests
+        run: cargo test ${{ matrix.features.args }} --all-targets --no-fail-fast
+
+      - name: Documentation examples
+        run: cargo test --doc ${{ matrix.features.args }}
+
+      - name: Set up Python for process simulation
+        if: ${{ matrix.features.name == 'default' || matrix.features.name == 'all-features' }}
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+
+      - name: Build example hosts
+        if: ${{ matrix.features.name == 'default' || matrix.features.name == 'all-features' }}
+        run: cargo build --examples ${{ matrix.features.args }}
+
+      - name: Simulate browser stdio
+        if: ${{ matrix.features.name == 'default' || matrix.features.name == 'all-features' }}
+        run: python tests/simulate_stdio.py target/debug/examples
+
   publish:
-    name: GitHub Release + publish to crates.io
+    name: publish to crates.io + GitHub Release
     runs-on: ubuntu-latest
+    needs: preflight
 
     steps:
       - uses: actions/checkout@v4
@@ -55,6 +106,17 @@ jobs:
       - name: Tests (all features)
         run: cargo test --all-features --all-targets --no-fail-fast
 
+      - name: Set up Python for process simulation
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+
+      - name: Build example hosts
+        run: cargo build --examples --all-features
+
+      - name: Simulate browser stdio
+        run: python tests/simulate_stdio.py target/debug/examples
+
       - name: Tests (no default features)
         run: cargo test --no-default-features --all-targets --no-fail-fast
 
@@ -63,10 +125,16 @@ jobs:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --no-deps --all-features
 
+      - name: Documentation examples (all features)
+        run: cargo test --doc --all-features
+
       - name: Docs (no default features)
         env:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --no-deps --no-default-features
+
+      - name: Documentation examples (no default features)
+        run: cargo test --doc --no-default-features
 
       - name: Release check
         run: cargo check --release --all-features
@@ -74,8 +142,21 @@ jobs:
       - name: Package verification
         run: cargo package
 
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+
+      - name: Audit dependencies
+        run: cargo audit
+
       - name: Publish dry run
         run: cargo publish --dry-run
+
+      - name: Publish to crates.io
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: cargo publish
 
       - name: Compute release date (UTC)
         id: date
@@ -100,8 +181,3 @@ jobs:
             ```toml
             native_messaging = "${{ steps.ver.outputs.version }}"
             ```
-
-      - name: Publish to crates.io
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: cargo publish

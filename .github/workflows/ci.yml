@@ -27,6 +27,8 @@ jobs:
             args: "--all-features"
           - name: no-default-features
             args: "--no-default-features"
+          - name: install-only
+            args: "--no-default-features --features install"
 
     env:
       CARGO_TERM_COLOR: always
@@ -48,6 +50,20 @@ jobs:
 
       - name: Tests
         run: cargo test ${{ matrix.features.args }} --all-targets --no-fail-fast
+
+      - name: Set up Python for process simulation
+        if: ${{ matrix.features.name == 'default' || matrix.features.name == 'all-features' }}
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+
+      - name: Build example hosts
+        if: ${{ matrix.features.name == 'default' || matrix.features.name == 'all-features' }}
+        run: cargo build --examples ${{ matrix.features.args }}
+
+      - name: Simulate browser stdio
+        if: ${{ matrix.features.name == 'default' || matrix.features.name == 'all-features' }}
+        run: python tests/simulate_stdio.py target/debug/examples
 
   quality:
     name: fmt • clippy • docs • package
@@ -81,8 +97,14 @@ jobs:
       - name: Docs (all features)
         run: cargo doc --no-deps --all-features
 
+      - name: Documentation examples (all features)
+        run: cargo test --doc --all-features
+
       - name: Docs (no default features)
         run: cargo doc --no-deps --no-default-features
+
+      - name: Documentation examples (no default features)
+        run: cargo test --doc --no-default-features
 
       - name: Release check
         run: cargo check --release --all-features
