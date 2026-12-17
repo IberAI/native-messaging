@@ -201,6 +201,10 @@ pub fn browser_supports_scope(browser_key: &str, scope: Scope) -> io::Result<boo
 /// compatibility. Use [`manifest_paths`] when you need every configured lookup
 /// path.
 ///
+/// This path helper does not validate `host_name`. Pass a trusted native host
+/// name; a name containing path separators or `..` can escape the configured
+/// directory.
+///
 /// # Examples
 ///
 /// ```no_run
@@ -226,6 +230,10 @@ pub fn manifest_path(browser_key: &str, scope: Scope, host_name: &str) -> io::Re
 /// The first item is always the primary path returned by [`manifest_path`].
 /// Additional items are browser-documented alternate lookup paths for the same
 /// OS/scope.
+///
+/// This path helper does not validate `host_name`. Pass a trusted native host
+/// name; a name containing path separators or `..` can escape the configured
+/// directories.
 ///
 /// # Examples
 ///

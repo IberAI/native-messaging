@@ -23,6 +23,21 @@
 //! 2. Then writes **that many bytes** of UTF-8 JSON.
 //!
 //! The host reads from **stdin** and writes replies to **stdout**.
+//! See [MDN's native messaging guide](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/Native_messaging)
+//! and [Chrome's native messaging guide](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging)
+//! for browser-side behavior.
+//!
+//! ### Choose a browser messaging pattern
+//!
+//! - `runtime.connectNative()` opens a port for multiple messages. Use the
+//!   `event_loop` helper (with the `tokio` feature) to serve that port until
+//!   the browser closes the connection.
+//! - `runtime.sendNativeMessage()` starts a host for one request. The browser
+//!   uses only the first host response, so the one-shot `get_message` and
+//!   `send_message` helpers fit this pattern.
+//! - These extension APIs require the `nativeMessaging` permission and cannot
+//!   be called directly from a content script. Relay through an extension page
+//!   or service worker, validating messages before passing them to the host.
 //!
 //! ### Most important gotchas (read this first)
 //!
@@ -30,12 +45,23 @@
 //!   typically closes the host’s stdin. Treat [`host::NmError::Disconnected`] as a normal shutdown.
 //! - **Message limits:**
 //!   - Host → browser: this crate enforces **1 MiB** ([`host::MAX_TO_BROWSER`]).
-//!   - Browser → host: this crate enforces **64 MiB** ([`host::MAX_FROM_BROWSER`]) by default,
-//!     matching Chrome’s documented limit. Firefox and Microsoft Edge document larger inbound
-//!     limits, but 64 MiB is the conservative cross-browser default.
+//!   - Browser → host: this crate enforces a hard cap of **64 MiB**
+//!     ([`host::MAX_FROM_BROWSER`]), matching Chrome's documented limit. MDN
+//!     and Microsoft Edge document up to 4 GB, but this crate intentionally keeps
+//!     the smaller cap across browsers. Pass a smaller `max_size` to the sync
+//!     reader if your application needs a tighter limit.
 //! - **Never log to stdout:** stdout is reserved for framed protocol messages. Use stderr or a file.
 //! - **Manifest mismatch is the #1 failure:** “host not found” / “failed to start” is almost always
 //!   a manifest path/name/allowlist issue.
+//! - **Firefox and Chromium use different allowlists:** Firefox needs
+//!   `allowed_extensions` containing a stable add-on ID; Chromium needs
+//!   `allowed_origins` containing an extension origin. Set Firefox's
+//!   `browser_specific_settings.gecko.id` during extension development so its
+//!   ID matches the native host manifest.
+//! - **Caller arguments differ by browser:** Firefox passes the manifest path
+//!   and add-on ID to the host. Chromium passes the extension origin and, on
+//!   Windows, may also pass `--parent-window`. This crate handles the message
+//!   stream; applications can inspect process arguments if they need them.
 //!
 //! ---
 //!
@@ -125,11 +151,15 @@
 //!
 //! ## Quick start: robust async host loop (recommended)
 //!
-//! This is the best default for real hosts: it reads messages continuously and replies.
+//! Use this for a `connectNative()` port: it reads messages continuously and replies.
 //! It also demonstrates a common best practice: **don’t crash the host** on bad input—
 //! instead, respond with an error message (or ignore invalid messages).
+//! The repository's [`async_echo` example](https://github.com/IberAI/native-messaging/blob/main/examples/async_echo.rs)
+//! is a buildable version of this pattern and is exercised over stdin/stdout in CI.
 //!
-//! ```ignore
+//! ```no_run
+//! # #[cfg(feature = "tokio")]
+//! # mod example {
 //! use native_messaging::host::{event_loop, NmError, Sender};
 //! use serde::{Deserialize, Serialize};
 //! use serde_json::json;
@@ -170,6 +200,8 @@
 //!     })
 //!     .await
 //! }
+//! # }
+//! # fn main() {}
 //! ```
 //!
 //! ### What happens on disconnect?
@@ -202,9 +234,15 @@
 //!
 //! ## One-shot I/O (read one message, send one reply)
 //!
-//! These are convenience helpers. For production, prefer `event_loop`.
+//! These helpers fit a `sendNativeMessage()` request, where the browser uses
+//! the first response and then closes the host. Use `event_loop` for a
+//! long-lived `connectNative()` port.
+//! The repository's [`one_shot` example](https://github.com/IberAI/native-messaging/blob/main/examples/one_shot.rs)
+//! is buildable and is exercised over stdin/stdout in CI.
 //!
-//! ```ignore
+//! ```no_run
+//! # #[cfg(feature = "tokio")]
+//! # mod example {
 //! use native_messaging::{get_message, send_message};
 //! use native_messaging::host::NmError;
 //! use serde::{Deserialize, Serialize};
@@ -222,6 +260,8 @@
 //!     send_message(&Out { pong: incoming.ping }).await?;
 //!     Ok(())
 //! }
+//! # }
+//! # fn main() {}
 //! ```
 //!
 //! ---
@@ -257,7 +297,9 @@
 //!   and for most desktop apps).
 //! - System-wide installs may require elevated privileges depending on OS and target locations.
 //!
-//! ```ignore
+//! ```no_run
+//! # #[cfg(feature = "install")]
+//! # fn example() {
 //! use std::path::Path;
 //! use native_messaging::{install, Scope};
 //!
@@ -288,34 +330,48 @@
 //!     browsers,
 //!     Scope::User,
 //! ).unwrap();
+//! # }
+//! # fn main() {}
 //! ```
 //!
 //! ### Verify installation
 //!
-//! ```ignore
+//! ```no_run
+//! # #[cfg(feature = "install")]
+//! # fn example() {
 //! use native_messaging::{verify_installed, Scope};
 //!
 //! let ok = verify_installed("com.example.host", None, Scope::User).unwrap();
 //! assert!(ok);
+//! # }
+//! # fn main() {}
 //! ```
 //!
 //! ### Inspect manifest paths
 //!
-//! ```ignore
+//! ```no_run
+//! # #[cfg(feature = "install")]
+//! # fn example() {
 //! use native_messaging::{manifest_paths, Scope};
 //!
 //! let paths = manifest_paths("firefox", Scope::System, "com.example.host").unwrap();
 //! for path in paths {
 //!     eprintln!("{}", path.display());
 //! }
+//! # }
+//! # fn main() {}
 //! ```
 //!
 //! ### Remove a manifest
 //!
-//! ```ignore
+//! ```no_run
+//! # #[cfg(feature = "install")]
+//! # fn example() {
 //! use native_messaging::{remove, Scope};
 //!
 //! remove("com.example.host", &["chrome", "firefox", "edge"], Scope::User).unwrap();
+//! # }
+//! # fn main() {}
 //! ```
 //!
 //! ---
