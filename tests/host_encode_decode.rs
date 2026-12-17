@@ -4,7 +4,7 @@ use native_messaging::host::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::io::{self, Cursor, Write};
+use std::io::{self, Cursor, Read, Write};
 
 fn frame_bytes(body: &[u8]) -> Vec<u8> {
     let mut frame = Vec::with_capacity(4 + body.len());
@@ -48,6 +48,53 @@ async fn encode_message_enforces_1mb_limit_structured_error() {
         }
         other => panic!("expected OutgoingTooLarge, got: {other:?}"),
     }
+}
+
+#[test]
+fn encode_message_accepts_payload_at_exact_outgoing_limit() {
+    // A JSON string adds two quote bytes around the contents.
+    let payload = "x".repeat(MAX_TO_BROWSER - 2);
+    let frame = encode_message(&payload).expect("the exact limit is accepted");
+    assert_eq!(frame.len(), MAX_TO_BROWSER + 4);
+    assert_eq!(
+        u32::from_ne_bytes(frame[..4].try_into().unwrap()) as usize,
+        MAX_TO_BROWSER
+    );
+}
+
+struct ShortReader<R>(R);
+
+impl<R: Read> Read for ShortReader<R> {
+    fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+        let count = output.len().min(1);
+        self.0.read(&mut output[..count])
+    }
+}
+
+#[derive(Default)]
+struct ShortWriter(Vec<u8>);
+
+impl Write for ShortWriter {
+    fn write(&mut self, input: &[u8]) -> io::Result<usize> {
+        let count = input.len().min(2);
+        self.0.extend_from_slice(&input[..count]);
+        Ok(count)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn framing_handles_short_reads_and_writes() {
+    let request = json!({"unicode": "héllo 🌍", "count": 17});
+    let mut output = ShortWriter::default();
+    send_json(&mut output, &request).unwrap();
+
+    let mut input = ShortReader(Cursor::new(output.0));
+    let received: serde_json::Value = recv_json(&mut input, MAX_FROM_BROWSER).unwrap();
+    assert_eq!(received, request);
 }
 
 #[tokio::test]

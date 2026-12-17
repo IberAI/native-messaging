@@ -68,6 +68,24 @@ fn manifest_paths_is_reexported_at_crate_root() {
     assert!(!paths.is_empty());
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+#[serial]
+fn chrome_for_testing_uses_its_separate_manifest_directory() {
+    let (_td, _env) = common::sandbox_env();
+    let host = "com.example.testhost";
+    let testing = paths::manifest_path("chrome_for_testing", Scope::User, host).unwrap();
+    let chrome = paths::manifest_path("chrome", Scope::User, host).unwrap();
+
+    assert_ne!(testing, chrome);
+    #[cfg(target_os = "linux")]
+    assert!(testing
+        .to_string_lossy()
+        .contains("google-chrome-for-testing"));
+    #[cfg(target_os = "macos")]
+    assert!(testing.to_string_lossy().contains("ChromeForTesting"));
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 #[serial]
