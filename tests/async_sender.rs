@@ -64,7 +64,7 @@ async fn sender_rejects_invalid_or_oversized_json_text_before_queuing() {
     let (writer, mut receiver) = tokio::sync::mpsc::channel(1);
     let sender = Sender { writer };
 
-    for invalid in ["", "{broken}", "{} {}"] {
+    for invalid in ["", "{broken}", "{} {}", r#"{"nested":[1,]}"#, r#""\q""#] {
         assert!(matches!(
             sender.send_json_text(invalid).await,
             Err(NmError::DeserializeJson(_))
@@ -77,6 +77,18 @@ async fn sender_rejects_invalid_or_oversized_json_text_before_queuing() {
             if len == MAX_TO_BROWSER + 1 && max == MAX_TO_BROWSER
     ));
     assert!(receiver.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn sender_accepts_all_json_value_kinds() {
+    let (writer, mut receiver) = tokio::sync::mpsc::channel(6);
+    let sender = Sender { writer };
+
+    for json in ["null", "true", "42", r#""text""#, "[1,2]", r#"{"ok":true}"#] {
+        sender.send_json_text(json).await.unwrap();
+        let frame = receiver.recv().await.unwrap();
+        assert_eq!(&frame[4..], json.as_bytes());
+    }
 }
 
 #[tokio::test]

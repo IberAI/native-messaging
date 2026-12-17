@@ -10,8 +10,9 @@
 //! - Tokio helpers (requires tokio features: rt, sync, macros, rt-multi-thread)
 //!
 //! The synchronous framing helpers are always available. The background reader,
-//! writer, one-shot stdin/stdout helpers, `Sender`, and `event_loop` are
-//! available only when the crate's `tokio` feature is enabled.
+//! writer, one-shot stdin/stdout helpers, `Sender`, `event_loop`, and
+//! `event_loop_with_max_size` are available only when the crate's `tokio`
+//! feature is enabled.
 
 use serde::{de::DeserializeOwned, Serialize};
 #[cfg(feature = "tokio")]
@@ -462,8 +463,8 @@ where
 ///
 /// #[tokio::main]
 /// async fn main() -> Result<(), NmError> {
-///     event_loop_with_max_size(1024 * 1024, |_raw: String, _send: Sender| async {
-///         Ok(())
+///     event_loop_with_max_size(1024 * 1024, |raw: String, send: Sender| async move {
+///         send.send(&serde_json::json!({ "received_bytes": raw.len() })).await
 ///     })
 ///     .await
 /// }
