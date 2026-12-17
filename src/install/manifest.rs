@@ -56,38 +56,13 @@ fn invalid_input(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message.into())
 }
 
-fn is_valid_host_name(host_name: &str, allow_uppercase: bool) -> bool {
-    if host_name.is_empty() || host_name.starts_with('.') || host_name.ends_with('.') {
-        return false;
-    }
-
-    let mut previous_dot = false;
-    for b in host_name.bytes() {
-        let valid_char = b.is_ascii_lowercase()
-            || b.is_ascii_digit()
-            || b == b'_'
-            || b == b'.'
-            || (allow_uppercase && b.is_ascii_uppercase());
-
-        if !valid_char {
-            return false;
-        }
-        if b == b'.' && previous_dot {
-            return false;
-        }
-        previous_dot = b == b'.';
-    }
-
-    true
-}
-
 fn validate_chromium_origin(origin: &str) -> bool {
     let Some(extension_id) = origin.strip_prefix("chrome-extension://") else {
         return false;
     };
     let extension_id = extension_id.strip_suffix('/').unwrap_or(extension_id);
 
-    !extension_id.is_empty() && !extension_id.contains('/')
+    extension_id.len() == 32 && extension_id.bytes().all(|b| (b'a'..=b'p').contains(&b))
 }
 
 fn validate_firefox_extension_id(extension_id: &str) -> bool {
@@ -101,15 +76,10 @@ fn validate_install_inputs(
     chrome_allowed_origins: &[String],
     firefox_allowed_extensions: &[String],
 ) -> io::Result<()> {
+    paths::validate_host_name(browser_key, family, host_name)?;
+
     match family {
         "chromium" => {
-            if !is_valid_host_name(host_name, false) {
-                return Err(invalid_input(format!(
-                    "invalid host_name '{host_name}' for Chromium-family browser '{browser_key}': \
-                     use lowercase ASCII letters, digits, underscores, and dots; do not start or \
-                     end with a dot or use consecutive dots"
-                )));
-            }
             if chrome_allowed_origins.is_empty() {
                 return Err(invalid_input(format!(
                     "chrome_allowed_origins must contain at least one chrome-extension:// origin \
@@ -122,18 +92,12 @@ fn validate_install_inputs(
             {
                 return Err(invalid_input(format!(
                     "invalid Chromium allowed origin '{origin}' for browser '{browser_key}': \
-                     expected chrome-extension://<extension-id> or chrome-extension://<extension-id>/"
+                     expected chrome-extension://<32-character a-p extension ID> \
+                     with an optional trailing slash"
                 )));
             }
         }
         "firefox" => {
-            if !is_valid_host_name(host_name, true) {
-                return Err(invalid_input(format!(
-                    "invalid host_name '{host_name}' for Firefox-family browser '{browser_key}': \
-                     use ASCII letters, digits, underscores, and dots; do not start or end with \
-                     a dot or use consecutive dots"
-                )));
-            }
             if firefox_allowed_extensions.is_empty() {
                 return Err(invalid_input(format!(
                     "firefox_allowed_extensions must contain at least one extension ID for \
@@ -176,6 +140,8 @@ fn validate_install_inputs(
 ///   underscores, and dots.
 /// - Firefox-family host names may also use uppercase ASCII letters.
 /// - Names may not start or end with a dot, and dots may not be consecutive.
+/// - Chromium origins must contain one 32-character extension ID using `a`–`p`
+///   and an optional trailing slash. Wildcards and other URL components are rejected.
 ///
 /// On Linux and macOS, `exe_path` must be absolute because browsers require an
 /// absolute manifest `path` value on those platforms.
@@ -288,9 +254,7 @@ pub fn install(
 /// `/usr/lib64` location. On Windows, registry keys are removed when registry
 /// support is configured for the selected browser key.
 ///
-/// `host_name` is used to construct file paths without validation here. Pass a
-/// trusted, fixed host name; never pass data from an extension request or other
-/// untrusted source.
+/// The host name is validated for each browser before constructing paths.
 ///
 /// # Examples
 ///
@@ -303,9 +267,9 @@ pub fn install(
 ///
 /// # Errors
 ///
-/// Returns an error when a browser key is unknown, the current OS/scope is not
-/// configured, a path template references a missing environment variable, or an
-/// existing manifest file cannot be removed.
+/// Returns an error when a browser key or host name is invalid, the current
+/// OS/scope is not configured, a path template references a missing environment
+/// variable, or a manifest or Windows registry key cannot be removed.
 pub fn remove(host_name: &str, browsers: &[&str], scope: paths::Scope) -> io::Result<()> {
     for browser_key in browsers {
         // Remove file (best-effort if missing)
@@ -321,7 +285,7 @@ pub fn remove(host_name: &str, browsers: &[&str], scope: paths::Scope) -> io::Re
             let cfg = paths::browser_cfg(browser_key)?;
             if cfg.windows_registry {
                 let key_path = paths::winreg_key_path(browser_key, scope, host_name)?;
-                crate::install::winreg::remove_manifest_reg(scope, &key_path).ok();
+                crate::install::winreg::remove_manifest_reg(scope, &key_path)?;
             }
         }
     }
@@ -342,8 +306,8 @@ pub fn remove(host_name: &str, browsers: &[&str], scope: paths::Scope) -> io::Re
 /// the registry pointer. On non-Windows platforms, all configured lookup paths
 /// for the selected browser key are checked.
 ///
-/// Pass a trusted host name. Unlike [`install`], this function does not
-/// validate the name before constructing manifest paths.
+/// The host name is validated against each selected browser family before
+/// constructing a manifest or registry path.
 ///
 /// # Examples
 ///
@@ -357,9 +321,9 @@ pub fn remove(host_name: &str, browsers: &[&str], scope: paths::Scope) -> io::Re
 ///
 /// # Errors
 ///
-/// Returns an error when a browser key is unknown, the current OS/scope is not
-/// configured, a path template references a missing environment variable, a
-/// manifest exists but cannot be read, or a manifest contains invalid JSON.
+/// Returns an error when a browser key or host name is invalid, the current
+/// OS/scope is not configured, a path template references a missing environment
+/// variable, or an existing manifest cannot be read or parsed.
 pub fn verify_installed(
     host_name: &str,
     browsers: Option<&[&str]>,
@@ -458,7 +422,7 @@ fn validate_manifest_json(v: &Value, family: &str, expected_name: &str) -> io::R
 
     match family {
         "chromium" => {
-            if !is_valid_host_name(expected_name, false) {
+            if !paths::is_valid_host_name(expected_name, false) {
                 return Ok(false);
             }
             let Some(origins) = obj.get("allowed_origins").and_then(|x| x.as_array()) else {
@@ -476,7 +440,7 @@ fn validate_manifest_json(v: &Value, family: &str, expected_name: &str) -> io::R
             }
         }
         "firefox" => {
-            if !is_valid_host_name(expected_name, true) {
+            if !paths::is_valid_host_name(expected_name, true) {
                 return Ok(false);
             }
             let Some(extensions) = obj.get("allowed_extensions").and_then(|x| x.as_array()) else {

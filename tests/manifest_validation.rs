@@ -2,7 +2,7 @@
 
 mod common;
 
-use native_messaging::{install, Scope};
+use native_messaging::{install, remove, Scope};
 use serial_test::serial;
 use std::{io, path::PathBuf};
 
@@ -26,7 +26,7 @@ fn chromium_install_rejects_invalid_host_name() {
         "Com.Example.Host",
         "test host",
         &dummy_exe_path(),
-        &["chrome-extension://test/".to_string()],
+        &["chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/".to_string()],
         &["test@example.org".to_string()],
         &["chrome"],
         Scope::User,
@@ -56,6 +56,36 @@ fn chromium_install_rejects_bad_origin_shape() {
 
 #[test]
 #[serial]
+fn chromium_install_rejects_wildcards_and_extra_url_components() {
+    let (_td, _env) = common::sandbox_env();
+
+    for origin in [
+        "chrome-extension://*/",
+        "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa*/",
+        "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/path",
+        "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa?query",
+        "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa#fragment",
+        "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa /",
+        "chrome-extension://test/",
+        "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaz/",
+    ] {
+        let err = install(
+            "com.example.host",
+            "test host",
+            &dummy_exe_path(),
+            &[origin.to_string()],
+            &[],
+            &["chrome"],
+            Scope::User,
+        )
+        .expect_err("invalid Chromium origins must be rejected before writing a manifest");
+
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{origin}");
+    }
+}
+
+#[test]
+#[serial]
 fn chromium_install_accepts_origin_without_trailing_slash() {
     let (_td, _env) = common::sandbox_env();
 
@@ -63,12 +93,36 @@ fn chromium_install_accepts_origin_without_trailing_slash() {
         "com.example.host",
         "test host",
         &dummy_exe_path(),
-        &["chrome-extension://test".to_string()],
+        &["chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string()],
         &["test@example.org".to_string()],
         &["edge"],
         Scope::User,
     )
     .expect("Edge documentation shows chrome-extension origins without a trailing slash");
+}
+
+#[test]
+#[serial]
+fn chromium_install_accepts_proton_pass_origins() {
+    let (_td, _env) = common::sandbox_env();
+    let origins = [
+        "chrome-extension://ghmbeldphafepmbegfdlkpapadhbakde/".to_string(),
+        "chrome-extension://hlaiofkbmjenhgeinjlmkafaipackfjh/".to_string(),
+        "chrome-extension://gcllgfdnfnllodcaambdaknbipemelie/".to_string(),
+    ];
+
+    install(
+        "com.example.protoncompat",
+        "test host",
+        &dummy_exe_path(),
+        &origins,
+        &[],
+        &["chrome"],
+        Scope::User,
+    )
+    .expect("Proton Pass origins must remain valid");
+
+    remove("com.example.protoncompat", &["chrome"], Scope::User).unwrap();
 }
 
 #[test]
@@ -80,7 +134,7 @@ fn firefox_install_allows_uppercase_host_name() {
         "Com.Example_Host",
         "test host",
         &dummy_exe_path(),
-        &["chrome-extension://test/".to_string()],
+        &["chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/".to_string()],
         &["test@example.org".to_string()],
         &["firefox"],
         Scope::User,
@@ -96,7 +150,7 @@ fn firefox_install_rejects_empty_extension_allowlist() {
         "com.example.host",
         "test host",
         &dummy_exe_path(),
-        &["chrome-extension://test/".to_string()],
+        &["chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/".to_string()],
         &[],
         &["firefox"],
         Scope::User,

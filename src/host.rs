@@ -10,8 +10,9 @@
 //! - Tokio helpers (requires tokio features: rt, sync, macros, rt-multi-thread)
 //!
 //! The synchronous framing helpers are always available. The background reader,
-//! writer, one-shot stdin/stdout helpers, `Sender`, and `event_loop` are
-//! available only when the crate's `tokio` feature is enabled.
+//! writer, one-shot stdin/stdout helpers, `Sender`, `event_loop`, and
+//! `event_loop_with_max_size` are available only when the crate's `tokio`
+//! feature is enabled.
 
 use serde::{de::DeserializeOwned, Serialize};
 #[cfg(feature = "tokio")]
@@ -139,6 +140,10 @@ impl From<io::Error> for NmError {
 /// ```
 pub fn encode_message<T: Serialize>(msg: &T) -> Result<Vec<u8>, NmError> {
     let json = serde_json::to_vec(msg).map_err(NmError::SerializeJson)?;
+    frame_json_bytes(&json)
+}
+
+fn frame_json_bytes(json: &[u8]) -> Result<Vec<u8>, NmError> {
     if json.len() > MAX_TO_BROWSER {
         return Err(NmError::OutgoingTooLarge {
             len: json.len(),
@@ -148,7 +153,7 @@ pub fn encode_message<T: Serialize>(msg: &T) -> Result<Vec<u8>, NmError> {
 
     let mut out = Vec::with_capacity(4 + json.len());
     out.extend_from_slice(&(json.len() as u32).to_ne_bytes());
-    out.extend_from_slice(&json);
+    out.extend_from_slice(json);
     Ok(out)
 }
 
@@ -379,6 +384,50 @@ impl Sender {
             .map_err(|_| NmError::Disconnected)?;
         Ok(())
     }
+
+    /// Queue an already serialized JSON value without encoding it as a JSON string.
+    ///
+    /// This is useful when forwarding a JSON response from another process.
+    /// The text must contain exactly one valid JSON value; surrounding whitespace
+    /// is accepted and preserved. The payload is limited to [`MAX_TO_BROWSER`]
+    /// UTF-8 bytes. Like [`Sender::send`], success confirms queuing, not delivery.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NmError::OutgoingTooLarge`] if the text exceeds the browser
+    /// limit, [`NmError::DeserializeJson`] for invalid JSON, or
+    /// [`NmError::Disconnected`] if the writer channel is closed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use native_messaging::host::{NmError, Sender};
+    ///
+    /// # #[tokio::main]
+    /// # async fn main() -> Result<(), NmError> {
+    /// let (writer, mut frames) = tokio::sync::mpsc::channel(1);
+    /// let sender = Sender { writer };
+    /// sender.send_json_text(r#"{"ok":true}"#).await?;
+    /// let frame = frames.recv().await.unwrap();
+    /// assert_eq!(&frame[4..], br#"{"ok":true}"#);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn send_json_text(&self, json: &str) -> Result<(), NmError> {
+        if json.len() > MAX_TO_BROWSER {
+            return Err(NmError::OutgoingTooLarge {
+                len: json.len(),
+                max: MAX_TO_BROWSER,
+            });
+        }
+
+        serde_json::from_str::<serde::de::IgnoredAny>(json).map_err(NmError::DeserializeJson)?;
+        let frame = frame_json_bytes(json.as_bytes())?;
+        self.writer
+            .send(frame)
+            .await
+            .map_err(|_| NmError::Disconnected)
+    }
 }
 
 /// Run a native host until its browser port closes.
@@ -391,12 +440,45 @@ impl Sender {
 /// - the raw JSON string
 /// - a `Sender` to respond
 #[cfg(feature = "tokio")]
-pub async fn event_loop<F, Fut>(mut handler: F) -> Result<(), NmError>
+pub async fn event_loop<F, Fut>(handler: F) -> Result<(), NmError>
 where
     F: FnMut(String, Sender) -> Fut + Send + 'static,
     Fut: std::future::Future<Output = Result<(), NmError>> + Send,
 {
-    let mut rx = spawn_reader(MAX_FROM_BROWSER);
+    event_loop_with_max_size(MAX_FROM_BROWSER, handler).await
+}
+
+/// Run a native host with an application-selected incoming message limit.
+///
+/// The limit counts UTF-8 payload bytes, excluding the four-byte frame prefix.
+/// It is capped at [`MAX_FROM_BROWSER`], even if `max_size` is larger. A frame
+/// claiming more than the effective limit returns [`NmError::IncomingTooLarge`]
+/// before its body is allocated or passed to `handler`. Use [`event_loop`] to
+/// retain the default 64 MiB limit.
+///
+/// # Examples
+///
+/// ```no_run
+/// use native_messaging::host::{event_loop_with_max_size, NmError, Sender};
+///
+/// #[tokio::main]
+/// async fn main() -> Result<(), NmError> {
+///     event_loop_with_max_size(1024 * 1024, |raw: String, send: Sender| async move {
+///         send.send(&serde_json::json!({ "received_bytes": raw.len() })).await
+///     })
+///     .await
+/// }
+/// ```
+#[cfg(feature = "tokio")]
+pub async fn event_loop_with_max_size<F, Fut>(
+    max_size: usize,
+    mut handler: F,
+) -> Result<(), NmError>
+where
+    F: FnMut(String, Sender) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Result<(), NmError>> + Send,
+{
+    let mut rx = spawn_reader(max_size);
     let writer = spawn_writer();
     let sender = Sender { writer };
 
