@@ -6,7 +6,6 @@ authors = ["Ilteber 'Iber' Dover <ilteber.dover@gmail.com>"]
 description = "Cross-platform Rust native messaging host for browser extensions (Chrome & Firefox), with async helpers and manifest installer."
 license = "MIT"
 repository = "https://github.com/IberAI/native-messaging"
-homepage = "https://github.com/IberAI/native-messaging"
 documentation = "https://docs.rs/native-messaging"
 readme = "README.md"
 keywords = [
@@ -42,30 +41,38 @@ install = ["dep:toml", "dep:once_cell"]
 windows-registry = ["install", "dep:winreg"]
 
 [dependencies]
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0.132"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
 
 # Keep Tokio lean: only what you need for spawn_blocking + channels + macros.
-tokio = { version = "1", optional = true, features = ["macros", "rt", "rt-multi-thread", "sync"] }
+tokio = { version = "1.54.2", optional = true, features = ["macros", "rt", "rt-multi-thread", "sync"] }
 
 # Only needed for the installer.
-toml = { version = "1.1", optional = true }
-once_cell = { version = "1", optional = true }
+toml = { version = "1.2.3", optional = true, default-features = false, features = ["parse", "serde", "std"] }
+once_cell = { version = "1.21.4", optional = true }
 
 # Only for Windows registry support (feature-gated)
 [target.'cfg(windows)'.dependencies]
 winreg = { version = "0.56", optional = true }
 
 [dev-dependencies]
-tempfile = "3"
-serial_test = "3"
-serde_json = "1"
+tempfile = "3.27.0"
+serial_test = "4.0.1"
 
 # Keep test tokio lean too (avoid "full").
-tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time", "sync"] }
+tokio = { version = "1.54.2", features = ["macros", "rt", "rt-multi-thread", "time", "sync"] }
+
+[[example]]
+name = "async_echo"
+required-features = ["tokio"]
+
+[[example]]
+name = "one_shot"
+required-features = ["tokio"]
 
 [profile.release]
-# Smaller + faster binaries (good for native host executables).
+# Applies when this package is the workspace root; consumers set their own profile.
+# Smaller + faster example binaries (good for native host executables).
 opt-level = 3
 lto = true
 codegen-units = 1

@@ -2,7 +2,9 @@
 //!
 //! This module provides:
 //! - Framing: 4-byte native-endian length prefix + UTF-8 JSON payload
-//! - Size limits: 1 MiB outgoing (host->browser), 64 MiB incoming (browser->host)
+//! - Size limits: 1 MiB outgoing (host->browser), 64 MiB incoming (browser->host).
+//!   Firefox documents a larger incoming allowance, but this crate uses the
+//!   Chrome-compatible cap for every browser.
 //! - Structured errors with actionable messages
 //! - Sync helpers for Read/Write
 //! - Tokio helpers (requires tokio features: rt, sync, macros, rt-multi-thread)
@@ -122,6 +124,19 @@ impl From<io::Error> for NmError {
 /// 4-byte native-endian length + JSON bytes.
 ///
 /// Returns the full frame bytes (len prefix + payload).
+/// The payload may be at most [`MAX_TO_BROWSER`] bytes; the four prefix bytes
+/// are not included in that limit.
+///
+/// # Examples
+///
+/// ```
+/// use native_messaging::host::{decode_message, encode_message, MAX_FROM_BROWSER};
+/// use std::io::Cursor;
+///
+/// let frame = encode_message(&serde_json::json!({"ping": true})).unwrap();
+/// let raw = decode_message(&mut Cursor::new(frame), MAX_FROM_BROWSER).unwrap();
+/// assert_eq!(raw, r#"{"ping":true}"#);
+/// ```
 pub fn encode_message<T: Serialize>(msg: &T) -> Result<Vec<u8>, NmError> {
     let json = serde_json::to_vec(msg).map_err(NmError::SerializeJson)?;
     if json.len() > MAX_TO_BROWSER {
@@ -142,6 +157,23 @@ pub fn encode_message<T: Serialize>(msg: &T) -> Result<Vec<u8>, NmError> {
 /// - `Ok(Some(String))` => got a message
 /// - `Ok(None)` => clean EOF (browser disconnected)
 /// - `Err(_)` => malformed frame or I/O failure
+///
+/// `max_size` is an application-selected byte limit. The effective limit is
+/// the smaller of `max_size` and [`MAX_FROM_BROWSER`]. A partial length prefix
+/// or body is an I/O error; only EOF before the first prefix byte is clean.
+/// This function returns UTF-8 text without validating its JSON shape. Use
+/// [`recv_json`] if the application needs parsed JSON.
+///
+/// # Examples
+///
+/// ```
+/// use native_messaging::host::{decode_message_opt, encode_message};
+/// use std::io::Cursor;
+///
+/// let mut input = Cursor::new(encode_message(&42).unwrap());
+/// assert_eq!(decode_message_opt(&mut input, 32).unwrap(), Some("42".into()));
+/// assert_eq!(decode_message_opt(&mut input, 32).unwrap(), None);
+/// ```
 pub fn decode_message_opt<R: Read>(
     reader: &mut R,
     max_size: usize,
@@ -170,12 +202,15 @@ pub fn decode_message_opt<R: Read>(
         .map_err(NmError::IncomingNotUtf8)
 }
 
-/// Convenience: decode a required message; returns `Disconnected` on EOF.
+/// Decode a required message; returns [`NmError::Disconnected`] on clean EOF.
 pub fn decode_message<R: Read>(reader: &mut R, max_size: usize) -> Result<String, NmError> {
     decode_message_opt(reader, max_size)?.ok_or(NmError::Disconnected)
 }
 
 /// Decode and parse JSON into a typed value.
+///
+/// Invalid JSON or a value that does not match `T` returns
+/// [`NmError::DeserializeJson`].
 pub fn recv_json<T: DeserializeOwned, R: Read>(
     reader: &mut R,
     max_size: usize,
@@ -184,14 +219,29 @@ pub fn recv_json<T: DeserializeOwned, R: Read>(
     serde_json::from_str::<T>(&s).map_err(NmError::DeserializeJson)
 }
 
-/// Encode and write a message frame to a writer.
+/// Write a pre-encoded frame to a writer and flush it.
+///
+/// The caller is responsible for framing when using this lower-level helper;
+/// use [`send_json`] to serialize and frame a value.
 pub fn send_frame<W: Write>(writer: &mut W, frame: &[u8]) -> Result<(), NmError> {
     writer.write_all(frame).map_err(NmError::Io)?;
     writer.flush().map_err(NmError::Io)?;
     Ok(())
 }
 
-/// Encode and write a JSON message directly to a writer.
+/// Encode, write, and flush one JSON message to a writer.
+///
+/// # Examples
+///
+/// ```
+/// use native_messaging::host::{recv_json, send_json};
+/// use std::io::Cursor;
+///
+/// let mut bytes = Vec::new();
+/// send_json(&mut bytes, &serde_json::json!({"ok": true})).unwrap();
+/// let reply: serde_json::Value = recv_json(&mut Cursor::new(bytes), 1024).unwrap();
+/// assert_eq!(reply["ok"], true);
+/// ```
 pub fn send_json<T: Serialize, W: Write>(writer: &mut W, msg: &T) -> Result<(), NmError> {
     let frame = encode_message(msg)?;
     send_frame(writer, &frame)
@@ -269,9 +319,11 @@ pub fn spawn_writer() -> tokio::sync::mpsc::Sender<Vec<u8>> {
     tx
 }
 
-/// Read one message asynchronously (spawns one blocking task).
+/// Read one message asynchronously from the host's standard input.
 ///
-/// If you call this in a loop, prefer `spawn_reader` to avoid spawn-per-message overhead.
+/// This spawns one blocking task. It fits a browser `sendNativeMessage()` call;
+/// for a long-lived `connectNative()` port, use [`event_loop`] or
+/// [`spawn_reader`] to avoid one blocking task per message.
 #[cfg(feature = "tokio")]
 pub async fn get_message() -> Result<String, NmError> {
     let (tx, rx) = tokio::sync::oneshot::channel::<Result<String, NmError>>();
@@ -285,9 +337,11 @@ pub async fn get_message() -> Result<String, NmError> {
     rx.await.map_err(NmError::OneshotRecv)?
 }
 
-/// Send one message asynchronously (spawns one blocking task).
+/// Send one message asynchronously to the host's standard output.
 ///
-/// If you send frequently, prefer `spawn_writer` and use `Sender`.
+/// This spawns one blocking task. A browser `sendNativeMessage()` call uses
+/// only the first response. If you send frequently over a `connectNative()`
+/// port, prefer [`spawn_writer`] and [`Sender`].
 #[cfg(feature = "tokio")]
 pub async fn send_message<T: Serialize>(msg: &T) -> Result<(), NmError> {
     let frame = encode_message(msg)?;
@@ -312,7 +366,11 @@ pub struct Sender {
 
 #[cfg(feature = "tokio")]
 impl Sender {
-    /// Send any JSON-serializable value to the browser.
+    /// Queue a JSON-serializable value for the browser.
+    ///
+    /// Success means the bounded writer channel accepted the frame; it does
+    /// not confirm that the browser received it or that stdout was flushed.
+    /// A disconnected writer returns [`NmError::Disconnected`].
     pub async fn send<T: Serialize>(&self, msg: &T) -> Result<(), NmError> {
         let frame = encode_message(msg)?;
         self.writer
@@ -323,10 +381,10 @@ impl Sender {
     }
 }
 
-/// Robust event loop using the dedicated reader and writer.
+/// Run a native host until its browser port closes.
 ///
-/// - Stops cleanly on `Disconnected`.
-/// - Never panics.
+/// - Returns `Ok(())` when the browser closes stdin cleanly.
+/// - Propagates framing and handler errors.
 /// - Uses bounded channels to avoid unbounded memory growth.
 ///
 /// `handler` receives:

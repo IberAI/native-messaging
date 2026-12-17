@@ -36,10 +36,12 @@ This crate handles the framing, size checks, and structured errors for you.
 Important limits:
 
 - host to browser: `1 MiB` enforced by this crate
-- browser to host: `64 MiB` default cap, matching Chrome’s documented limit
+- browser to host: `64 MiB` hard cap, matching Chrome’s documented limit
 
-Firefox and Microsoft Edge document larger browser-to-host limits. The default remains conservative
-so a host can run safely across browser families.
+MDN and Microsoft Edge document up to 4 GB from a browser to a native host,
+while Chrome documents 64 MiB.
+The crate always caps incoming frames at 64 MiB; a caller can choose a smaller
+limit with the synchronous decoding functions.
 
 ---
 
@@ -64,6 +66,20 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ```
+
+The repository includes two buildable host programs:
+
+- [`examples/async_echo.rs`](examples/async_echo.rs) handles a long-lived
+  `connectNative()` port.
+- [`examples/one_shot.rs`](examples/one_shot.rs) handles one
+  `sendNativeMessage()` request.
+
+Build either with `cargo build --example async_echo` or
+`cargo build --example one_shot`. The resulting executable is under
+`target/debug/examples/`; point the browser's native host manifest `path` at
+its absolute path. These examples accept `{"ping":"hello"}` and reply with
+`{"ok":true,"pong":"hello"}`. They return a JSON error for invalid input
+and write no logs to protocol stdout.
 
 For framing-only usage without Tokio or installer support:
 
@@ -160,6 +176,16 @@ port.postMessage({ ping: "hello" });
 ```
 
 Your extension manifest must request the `nativeMessaging` permission.
+These APIs are available in extension pages and service workers, but not directly
+in content scripts. Relay content-script requests through the extension and
+validate them there before forwarding them to the native host.
+
+`connectNative()` keeps one host process alive while its port is open, so it
+fits `event_loop`. `sendNativeMessage()` launches a host for each request and
+uses only its first reply, so it fits the one-shot helpers. The browser passes
+caller information as process arguments: Firefox provides the manifest path
+and add-on ID; Chrome provides the extension origin and, on Windows, a
+`--parent-window` argument. This crate does not interpret those arguments.
 
 ---
 
@@ -244,6 +270,10 @@ Firefox-family browsers use `allowed_extensions`:
 your-addon@example.org
 ```
 
+During Firefox extension development, set a stable
+`browser_specific_settings.gecko.id` so it matches the ID in
+`allowed_extensions`. Chrome forbids wildcards in `allowed_origins`.
+
 Supported browser keys:
 
 - Chromium-family: `chrome`, `chrome_for_testing`, `edge`, `edge_beta`, `edge_dev`,
@@ -252,6 +282,9 @@ Supported browser keys:
 
 Some keys are platform-specific. For example, the Edge channel keys model the macOS user-data
 locations documented by Microsoft Edge.
+Chrome for Testing uses separate macOS and Linux manifest directories starting
+with Chrome 146. The `chrome_for_testing` key points to those directories;
+older versions used the regular Chrome locations.
 
 ### Install manifests
 
@@ -306,7 +339,10 @@ fn main() -> std::io::Result<()> {
 }
 ```
 
-Passing `None` checks every browser key configured for the current OS and scope.
+`verify_installed` returns `true` when **any one** selected browser has a valid
+manifest. Passing `None` searches all browser keys configured for the current
+OS and scope, still returning on the first valid match. Call it separately for
+each browser if you need to confirm every installation.
 
 ### Inspect manifest paths
 
@@ -334,6 +370,11 @@ fn main() -> std::io::Result<()> {
     remove("com.example.host", &["chrome", "edge", "firefox"], Scope::User)
 }
 ```
+
+`remove` and the manifest path helpers do not validate host names. Pass a
+trusted, fixed name; a name containing path separators or `..` can escape the
+manifest directory. On Windows, `remove` currently ignores errors from deleting
+registry keys, so check the registry pointer if removal must be confirmed.
 
 ---
 
@@ -467,19 +508,49 @@ windows-registry = ["install", "dep:winreg"]
 framing-only usage, or enable `install,windows-registry` explicitly when building a custom feature
 set that needs Windows registry installation and verification.
 
+Release profile settings in this crate apply to its own examples and package
+builds. Applications using `native_messaging` as a dependency configure their
+own release profile in the root `Cargo.toml`.
+
 ---
 
 ## Maintainer checks
 
+Run these commands from the crate root. `--all-targets` covers integration tests,
+including the simulated browser exchange, but Cargo runs Rustdoc examples as a
+separate target. Check both feature configurations before a release:
+
 ```bash
 cargo fmt --all -- --check
+cargo test --all-targets --no-fail-fast
 cargo test --all-features --all-targets --no-fail-fast
 cargo test --no-default-features --all-targets --no-fail-fast
+cargo test --no-default-features --features install --all-targets --no-fail-fast
+cargo test --doc --all-features
+cargo test --doc --no-default-features
 cargo clippy --all-targets --all-features -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --no-default-features
+cargo check --release --all-features
 cargo package
+cargo audit
+actionlint
 ```
+
+`cargo package` requires a clean Git working tree. To verify a package before
+committing changes, run `cargo package --allow-dirty`; CI uses `cargo package`
+on the clean checkout.
+
+The integration test in `tests/simulated_browser.rs` uses a local TCP connection
+as a pair of bidirectional pipes. Its browser side independently creates and
+parses native message frames, so it exercises the public host framing API and
+multiple messages followed by a clean disconnect on Linux, macOS, and Windows.
+The `tests/simulate_stdio.py` check launches the compiled examples as processes
+and exchanges real native frames over stdin/stdout, including Unicode and bad
+input. CI runs it on Linux, macOS, and Windows. Neither test launches a real
+browser or installs a system-wide manifest.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the test matrix.
 
 ---
 

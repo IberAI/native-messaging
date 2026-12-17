@@ -288,6 +288,10 @@ pub fn install(
 /// `/usr/lib64` location. On Windows, registry keys are removed when registry
 /// support is configured for the selected browser key.
 ///
+/// `host_name` is used to construct file paths without validation here. Pass a
+/// trusted, fixed host name; never pass data from an extension request or other
+/// untrusted source.
+///
 /// # Examples
 ///
 /// ```no_run
@@ -337,6 +341,9 @@ pub fn remove(host_name: &str, browsers: &[&str], scope: paths::Scope) -> io::Re
 /// On Windows, browser keys with `windows_registry = true` are verified through
 /// the registry pointer. On non-Windows platforms, all configured lookup paths
 /// for the selected browser key are checked.
+///
+/// Pass a trusted host name. Unlike [`install`], this function does not
+/// validate the name before constructing manifest paths.
 ///
 /// # Examples
 ///
