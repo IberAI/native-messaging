@@ -89,7 +89,7 @@ fn path_helpers_reject_invalid_names_without_rejecting_firefox_uppercase() {
     paths::manifest_path("firefox", Scope::User, "Com.Example_Host").unwrap();
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, feature = "windows-registry"))]
 #[test]
 #[serial]
 fn registry_path_rejects_invalid_host_name() {
