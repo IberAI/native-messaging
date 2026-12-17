@@ -1,6 +1,6 @@
 [package]
 name = "native_messaging"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2021"
 authors = ["Ilteber 'Iber' Dover <ilteber.dover@gmail.com>"]
 description = "Cross-platform Rust native messaging host for browser extensions (Chrome & Firefox), with async helpers and manifest installer."
