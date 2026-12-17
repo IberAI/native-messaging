@@ -286,7 +286,9 @@
 //!
 //! The installer validates browser-specific host-name and allowlist rules before writing manifests.
 //! Chromium-family host names must be lowercase; Firefox-family host names may include uppercase
-//! ASCII letters.
+//! ASCII letters. Path lookup, verification, and removal apply the same host-name rules so a
+//! name cannot escape a manifest directory. Chromium origins require a 32-character `a`–`p`
+//! extension ID, with an optional trailing slash.
 //!
 //! `paths::manifest_path` returns the primary install path for a browser key. Use
 //! `paths::manifest_paths` if you need every configured lookup path for verification or cleanup.
@@ -311,7 +313,7 @@
 //!
 //! // Chromium-family allow-list:
 //! let allowed_origins = vec![
-//!     "chrome-extension://your_extension_id/".to_string(),
+//!     "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/".to_string(),
 //! ];
 //!
 //! // Firefox-family allow-list:

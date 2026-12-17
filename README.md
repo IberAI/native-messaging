@@ -273,6 +273,9 @@ your-addon@example.org
 During Firefox extension development, set a stable
 `browser_specific_settings.gecko.id` so it matches the ID in
 `allowed_extensions`. Chrome forbids wildcards in `allowed_origins`.
+The installer requires a 32-character `a`–`p` Chromium extension ID and rejects
+wildcard origins and extra URL components. Path lookup,
+verification, and removal reject invalid host names before constructing paths.
 
 Supported browser keys:
 

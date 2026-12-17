@@ -8,6 +8,7 @@ use native_messaging::Scope;
 use serial_test::serial;
 
 use std::path::PathBuf;
+use std::{fs, io};
 
 fn dummy_exe_path() -> PathBuf {
     // On Unix, manifest path must be absolute. We'll use a stable absolute placeholder.
@@ -32,7 +33,7 @@ fn install_then_remove_user_scope_selected_browsers() {
     let description = "test host";
     let exe = dummy_exe_path();
 
-    let allowed_origins = vec!["chrome-extension://test/".to_string()];
+    let allowed_origins = vec!["chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/".to_string()];
     let allowed_extensions = vec!["test@example.org".to_string()];
 
     // Keep this set small + representative.
@@ -84,4 +85,26 @@ fn verify_all_configured_browsers_skips_platform_specific_missing_scopes() {
     let (_td, _env) = common::sandbox_env();
 
     assert!(!verify_installed("com.example.notinstalled", None, Scope::User).unwrap());
+}
+
+#[test]
+#[serial]
+fn remove_and_verify_reject_traversal_without_touching_other_files() {
+    let (_td, _env) = common::sandbox_env();
+    let manifest = paths::manifest_path("chrome", Scope::User, "com.example.host").unwrap();
+    let outside = manifest
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("outside.json");
+    fs::create_dir_all(outside.parent().unwrap()).unwrap();
+    fs::write(&outside, b"keep this file").unwrap();
+
+    let err = remove("../outside", &["chrome"], Scope::User).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(fs::read(&outside).unwrap(), b"keep this file");
+
+    let err = verify_installed("../outside", Some(&["chrome"]), Scope::User).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
 }

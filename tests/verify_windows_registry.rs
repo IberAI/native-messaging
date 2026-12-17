@@ -22,7 +22,7 @@ fn verify_is_registry_aware_on_windows() {
     let description = "test host";
     let exe = exe_path();
 
-    let allowed_origins = vec!["chrome-extension://test/".to_string()];
+    let allowed_origins = vec!["chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/".to_string()];
     let allowed_extensions = vec!["test@example.org".to_string()];
     let browsers = &["chrome", "firefox", "edge"];
 

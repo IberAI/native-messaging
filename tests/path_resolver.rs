@@ -5,6 +5,7 @@ mod common;
 use native_messaging::install::paths;
 use native_messaging::{manifest_paths, Scope};
 use serial_test::serial;
+use std::io;
 
 #[test]
 #[serial]
@@ -66,6 +67,36 @@ fn manifest_paths_is_reexported_at_crate_root() {
     let paths = manifest_paths("firefox", Scope::User, "com.example.testhost").unwrap();
 
     assert!(!paths.is_empty());
+}
+
+#[test]
+#[serial]
+fn path_helpers_reject_invalid_names_without_rejecting_firefox_uppercase() {
+    let (_td, _env) = common::sandbox_env();
+
+    for (browser, name) in [
+        ("chrome", "../outside"),
+        ("firefox", "../outside"),
+        ("chrome", "Com.Example"),
+        ("firefox", "bad/name"),
+    ] {
+        let err = paths::manifest_path(browser, Scope::User, name).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{browser}: {name}");
+        let err = paths::manifest_paths(browser, Scope::User, name).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{browser}: {name}");
+    }
+
+    paths::manifest_path("firefox", Scope::User, "Com.Example_Host").unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+#[serial]
+fn registry_path_rejects_invalid_host_name() {
+    let (_td, _env) = common::sandbox_env();
+
+    let err = paths::winreg_key_path("chrome", Scope::User, "../outside").unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

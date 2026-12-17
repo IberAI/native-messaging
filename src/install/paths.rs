@@ -171,6 +171,55 @@ pub fn browser_cfg(browser_key: &str) -> io::Result<&'static BrowserCfg> {
     })
 }
 
+pub(crate) fn validate_host_name(
+    browser_key: &str,
+    family: &str,
+    host_name: &str,
+) -> io::Result<()> {
+    let allow_uppercase = match family {
+        "chromium" => false,
+        "firefox" => true,
+        other => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("unknown browser family '{other}' for browser '{browser_key}'"),
+            ));
+        }
+    };
+
+    if is_valid_host_name(host_name, allow_uppercase) {
+        Ok(())
+    } else {
+        let case_rule = if allow_uppercase {
+            "ASCII letters"
+        } else {
+            "lowercase ASCII letters"
+        };
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "invalid host_name '{host_name}' for {family}-family browser '{browser_key}': \
+                 use {case_rule}, digits, underscores, and dots; do not start or end with a dot \
+                 or use consecutive dots"
+            ),
+        ))
+    }
+}
+
+pub(crate) fn is_valid_host_name(host_name: &str, allow_uppercase: bool) -> bool {
+    !host_name.is_empty()
+        && !host_name.starts_with('.')
+        && !host_name.ends_with('.')
+        && !host_name.contains("..")
+        && host_name.bytes().all(|b| {
+            b.is_ascii_lowercase()
+                || b.is_ascii_digit()
+                || b == b'_'
+                || b == b'.'
+                || (allow_uppercase && b.is_ascii_uppercase())
+        })
+}
+
 /// Return whether a browser key has a manifest location for this OS and scope.
 ///
 /// This is useful when iterating through all configured browser keys, because
@@ -201,9 +250,9 @@ pub fn browser_supports_scope(browser_key: &str, scope: Scope) -> io::Result<boo
 /// compatibility. Use [`manifest_paths`] when you need every configured lookup
 /// path.
 ///
-/// This path helper does not validate `host_name`. Pass a trusted native host
-/// name; a name containing path separators or `..` can escape the configured
-/// directory.
+/// Host names are checked against the selected browser family's rules before
+/// constructing a path. Chromium names are lowercase; Firefox also permits
+/// uppercase ASCII letters.
 ///
 /// # Examples
 ///
@@ -216,8 +265,8 @@ pub fn browser_supports_scope(browser_key: &str, scope: Scope) -> io::Result<boo
 ///
 /// # Errors
 ///
-/// Returns an error if the browser key is unknown, the current OS/scope is not
-/// configured, or a required environment variable such as `HOME` is missing.
+/// Returns an error if the browser key or host name is invalid, the current
+/// OS/scope is not configured, or a required environment variable is missing.
 pub fn manifest_path(browser_key: &str, scope: Scope, host_name: &str) -> io::Result<PathBuf> {
     manifest_paths(browser_key, scope, host_name)?
         .into_iter()
@@ -231,9 +280,8 @@ pub fn manifest_path(browser_key: &str, scope: Scope, host_name: &str) -> io::Re
 /// Additional items are browser-documented alternate lookup paths for the same
 /// OS/scope.
 ///
-/// This path helper does not validate `host_name`. Pass a trusted native host
-/// name; a name containing path separators or `..` can escape the configured
-/// directories.
+/// Host names are checked against the selected browser family's rules before
+/// constructing any paths.
 ///
 /// # Examples
 ///
@@ -248,14 +296,15 @@ pub fn manifest_path(browser_key: &str, scope: Scope, host_name: &str) -> io::Re
 ///
 /// # Errors
 ///
-/// Returns an error if the browser key is unknown, the current OS/scope is not
-/// configured, or a required environment variable such as `HOME` is missing.
+/// Returns an error if the browser key or host name is invalid, the current
+/// OS/scope is not configured, or a required environment variable is missing.
 pub fn manifest_paths(
     browser_key: &str,
     scope: Scope,
     host_name: &str,
 ) -> io::Result<Vec<PathBuf>> {
     let b = browser_cfg(browser_key)?;
+    validate_host_name(browser_key, &b.family, host_name)?;
 
     let scopes = current_os_scopes(&b.paths)?.ok_or_else(|| {
         io::Error::new(
@@ -334,7 +383,8 @@ fn replace_var(s: &mut String, token: &str, env: &str) -> io::Result<()> {
 /// # Errors
 ///
 /// Returns an error when the browser key is unknown, registry support is not
-/// enabled for that browser key, or the selected scope has no registry template.
+/// enabled for that browser key, the host name is invalid, or the selected scope
+/// has no registry template.
 pub fn winreg_key_path(browser_key: &str, scope: Scope, host_name: &str) -> io::Result<String> {
     let b = browser_cfg(browser_key)?;
     if !b.windows_registry {
@@ -343,6 +393,7 @@ pub fn winreg_key_path(browser_key: &str, scope: Scope, host_name: &str) -> io::
             "registry not enabled for this browser",
         ));
     }
+    validate_host_name(browser_key, &b.family, host_name)?;
 
     let reg = b
         .windows
